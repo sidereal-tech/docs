@@ -46,7 +46,7 @@ flowchart TB
 
 Dependencies flow downward only: the SY wrapper knows nothing of the tokenizer,
 the tokenizer nothing of the AMM. The one deliberate upward edge is YT →
-tokenizer, and it exists for maturity-freeze consistency.
+tokenizer, and it exists for maturity-freeze consistency (§4.4).
 
 **Decision: five separate contracts, not one.** Each layer has a distinct trust
 surface: SY custodies external positions, the tokenizer custodies escrow, the
@@ -57,7 +57,7 @@ entrypoints on exactly one caller (the tokenizer's address, fixed at init).
 **Decision: immutable contracts.** No contract has an upgrade entrypoint, a
 `set_admin`, a pause, or a fee setter (verified across all five sources; the
 admin-surface audit is recorded in `docs/deploy/MAINNET_PARAMETERS.md:94-101`).
-The single live admin lever is `migrate_reserve_index`. This buys
+The single live admin lever is `migrate_reserve_index` (§2.4). This buys
 depositors a fixed trust surface at the cost of redeploy-to-fix; the curated
 30-day market keeps that cost bounded.
 
@@ -154,7 +154,7 @@ PT (the early prototype) silently handed YT's yield to PT.
 Redemption and recombine cap the payout at the holder's pro-rata share of
 escrow (`min(floor(pt·WAD/rate), floor(escrow·pt/pt_supply))`,
 `tokenizer/src/lib.rs:274-289,324-331`); YT claims pay only from the surplus
-above a _ceil-rounded_ PT face reservation. **Why:** with a real Blend
+above a _ceil-rounded_ PT face reservation (§3.3). **Why:** with a real Blend
 rate the escrow has zero slack at mint, and Blend's floor rounding can tick the
 rate down by a sub-stroop notch; an on-chain `Insolvent` gate turned that dust
 into a frozen market (every claim reverting). Pendle makes the same call:
@@ -187,20 +187,20 @@ stateDiagram-v2
 ```
 
 Every rate-committing tokenizer path, and every direct YT holder path via
-`committing_rate`, records an observation as a side effect (plain AMM
+`committing_rate` (§4.3), records an observation as a side effect (plain AMM
 swaps do not: they never touch the tokenizer);
 `observe_rate` is a **permissionless** poke so a keeper (or a YT holder who
 wants credit up to the wire) can refresh an idle market
 (`tokenizer/src/lib.rs:124-129,541-583`). The unobserved tail between the last
 observation and the maturity instant deterministically favors PT, consistent
 with PT seniority, and narrowable to nothing by poking. This makes keeper
-automation a _liveness_ optimization, not a trust requirement.
+automation (Part II §10) a _liveness_ optimization, not a trust requirement.
 
 **3.5 256-bit intermediate math.** All tokenizer mul-divs route through `I256`
 (`tokenizer/src/lib.rs:473-496`) because `pt_supply · WAD` can exceed i128 even
 when the quotient fits: an audit-found spurious-revert class. The AMM keeps
 i128 checked math instead, under explicit reserve caps whose exact bound is
-still owed.
+still owed (§5.6).
 
 ### 4. PT and YT tokens (`contracts/pt-token`, `contracts/yt-token`)
 
@@ -261,7 +261,7 @@ yield to escrow, favoring the senior side (`yt-token/src/lib.rs:293-311`,
 ### 5. Layer 3: Time-decay AMM (`contracts/amm`)
 
 One pool holds PT and SY and prices all three assets; YT trades through the
-same pool via flash composition. The curve is Pendle-style (Pendle V2
+same pool via flash composition (§6). The curve is Pendle-style (Pendle V2
 adapted Notional's), reimplemented in integer fixed-point with the v1 unit
 deviation below.
 
@@ -309,7 +309,7 @@ rate_anchor = exp(last_ln_implied_rate · τ/YEAR) − ln(p₀/(1−p₀))/rate_
 p₀          = total_pt / (total_pt + total_sy)     (pre-trade, i.e. net_pt = 0)
 ```
 
-The log term is the same logit used above (both paths call
+The log term is the same logit as §5.1 (both paths call
 `log_proportion_or_panic`, `amm/src/lib.rs:1279-1287`), but the anchor is
 re-derived from the _pre-trade_ pool, so its proportion carries no `net_pt`
 term (`amm/src/lib.rs:1174`).
@@ -318,7 +318,7 @@ term (`amm/src/lib.rs:1174`).
 trades with no market input. Re-anchoring holds the implied rate continuous
 across time decay, so only trades move it, and as `τ → 0`, `rate_scalar → ∞`
 collapses the curve onto `exchange_rate = anchor → 1`. In v1's share-space
-accounting (M6) that pins PT face to one SY _share_ at maturity, which
+accounting (M6, §5.1) that pins PT face to one SY _share_ at maturity, which
 equals asset par only at R = 1; the unit-normalized factory-built curve
 converges to true asset par. `initial_anchor` seeds only the first liquidity
 event; from then on the market discovers its own anchor. The per-term seeding
@@ -335,8 +335,8 @@ Taylor, with an explicit `k > 90` overflow refusal
 (`amm/src/lib.rs:1293-1408`). Newton integer sqrt replaces f64 sqrt for LP
 bootstrap: f64's 53-bit mantissa cannot even represent products near WAD²
 (`amm/src/lib.rs:1299-1314`). This is a shipped fixed-point implementation of
-a Pendle-style curve on Soroban, with the M6 unit deviation documented
-above.
+a Pendle-style curve on Soroban, with the M6 unit deviation documented in
+§5.1.
 
 **5.4 Exact-out is solved by binary search over the exact-in primitive**
 (`amm/src/lib.rs:875-904,1008-1041`). The search accepts a candidate only if
@@ -363,14 +363,14 @@ product limit; the exact i128 overflow bound for the fixed-point curve has not
 been re-derived (`amm/src/lib.rs:20-25` records this). They are comfortably
 conservative at any realistic market size (100B USDC of reserves is far beyond
 the addressable market), but the derivation is owed, and it lands with the
-unit normalization in the factory-built AMM v2, covered in Part II.
+unit normalization in the factory-built AMM v2 (§7).
 
 **5.7 LP mechanics.** First LP mints `sqrt(pt·sy)` shares with `MINIMUM_LIQUIDITY`
 (1000) permanently locked (donation/ratio-manipulation guard); later LPs mint
 `min(pt-ratio, sy-ratio)` and are charged the exact pro-rata amounts (rounded
 up); `remove_liquidity` refuses to drain the final LP share
 (`amm/src/lib.rs:492-585`). LP balances are persistent per-holder entries with
-their own TTL, plus permissionless `bump_lp_ttl`.
+their own TTL (§12), plus permissionless `bump_lp_ttl`.
 
 **5.8 TWAP: useful for display, not yet collateral-grade.** Every trade folds
 the observed ln-implied-rate into an EWMA with weight `elapsed/window` (mainnet
@@ -384,7 +384,7 @@ scope:
   trade occurred_, so on an idle pool the flag alone does not establish that
   the TWAP reflects sustained trading. Collateral-grade consumption therefore
   layers freshness, minimum-observation coverage, and liquidity floors on top
-  of the boolean rather than relying on it alone.
+  of the boolean (§11) rather than relying on it alone.
 - **The flag is consumed by the yield-choice helper, not yet by every page.**
   The trade and pool pages currently render implied APY without the warm-up
   qualifier (`findings.md` M2, observed on mainnet in the 2026-07-11 usage
@@ -394,7 +394,7 @@ scope:
 
 Context: the Feb 2026 YieldBlox incident on Stellar was an oracle
 manipulation. Native TWAP is the right substrate for the SEP-40 oracle in
-Part II, but only with the oracle's own guards layered on.
+Part II, but only with the §11 guards layered on.
 
 ### 6. The YT flash routes (single liquidity book)
 
@@ -440,11 +440,11 @@ receives it, so rounding cannot be farmed against LPs; if the recombine
 delivers less than budget the escrow is genuinely short and the swap **fails
 closed** rather than paying the seller from LP funds
 (`amm/src/lib.rs:426-428,478-485`). Accepted v1 posture, bounded by
-integration tests (`ARCHITECTURE.md` 4.3).
+integration tests (`ARCHITECTURE.md` §4.3).
 
 **Why flash composition is safe here:** Soroban gives transaction-level
 atomicity (no separate flash-loan primitive to secure) and prohibits
-re-entrancy, and the pre-authorized sub-invocation list means the
+re-entrancy, and the pre-authorized sub-invocation list (§11) means the
 tokenizer can do _exactly_ the enumerated operations on pool balances and
 nothing else.
 
@@ -508,13 +508,13 @@ implementation question to be measured early in T1, and the fallback is a
 two-phase deploy with an atomicity guard: the registry records a market only
 after every contract of the series is initialized and cross-checked, so a
 partial series can never appear live. Per-term curve parameterization applies
-the anchor formula introduced above: the factory takes a target APY and term,
+the anchor formula from §5.2: the factory takes a target APY and term,
 computes `initial_anchor`, and rejects parameter sets outside the v1
 validation bounds (the same `initialize` checks at `amm/src/lib.rs:150-170`
 remain the last line of defense).
 
 **The factory-built AMM is v2 of the curve, not a redeploy of v1's wasm.** It
-carries the M6 unit normalization: SY reserves valued at the index
+carries the M6 unit normalization (§5.1): SY reserves valued at the index
 inside the curve, trade outputs converted back to shares, per Pendle's
 `MarketMathCore`. Gate: the 10,000-case AMM property test re-run with its SY
 fixture seeded at non-par rates (R ∈ {1.0, 1.01, 1.05, 1.1}), direct PT↔SY
@@ -524,12 +524,12 @@ than the current 30 days.
 
 **The factory-built tokenizer generalizes the junior-yield split.** v1's
 `claim_yield` pays `min(owed, surplus)` against a surplus computed from escrow
-at call time, so a surplus too small to cover every claimant is
+at call time (§3.3), so a surplus too small to cover every claimant is
 allocated in claim order: no yield is lost, and PT seniority holds regardless
 of ordering because the ceil-rounded reservation is order-independent. v2 adds
 an **aggregate banked-yield ledger**: the tokenizer tracks total outstanding
 banked yield, so a constrained surplus divides pro-rata across claimants
-rather than by arrival. Same posture as the v1 tokenizer (shortfalls are haircuts, not
+rather than by arrival. Same posture as §3.2 (shortfalls are haircuts, not
 halts), extended to the junior side. Gate: a property test over randomized
 claim orderings asserting that the payout vector is invariant to permutation
 of claim order.
@@ -540,7 +540,7 @@ create new markets and advance registry status, nothing else. This preserves
 the v1 trust surface while making deployment repeatable.
 
 **SY v2 + the strategy seam.** New markets replace v1's Blend-specific wrapper
-with two contracts: a yield-source-agnostic `sy-vault-v2` and one immutable
+(§2) with two contracts: a yield-source-agnostic `sy-vault-v2` and one immutable
 strategy instance behind a common ABI (`MULTI_STRATEGY.md` decisions 1–4). The
 `YieldStrategy` surface is deliberately small: two identity reads
 (`underlying`, `vault`), two valuation reads (`total_assets`, `max_withdraw`),
@@ -551,8 +551,8 @@ seam makes a second yield source an adapter rather than a fork of the vault.
 
 **Decision: the ABI returns measured deltas, never requested amounts.**
 `deposit` and `withdraw` report the actual change in assets, and both accept
-calls only from the SY vault fixed at initialization. This promotes the
-credited-delta rule described above from a Blend implementation detail to the seam's contract:
+calls only from the SY vault fixed at initialization. This promotes §2.2's
+credited-delta rule from a Blend implementation detail to the seam's contract:
 every future adapter inherits it instead of re-deriving it, so an upstream
 that floors in its own favor can never mint SY the position does not back.
 
@@ -563,8 +563,8 @@ pay out. Collapsing the two would let a market quote a redemption it cannot
 honor; keeping them apart makes the gap visible to the SDK, the keeper, and the
 deposit gate before a user commits.
 
-**The vault's rate stays derived, never set.** SY v2 keeps the same discipline
-as v1's exchange rate, with the Blend-specific term abstracted away:
+**The vault's rate stays derived, never set.** SY v2 keeps §2.1's discipline
+with the Blend-specific term abstracted away:
 
 ```
 exchange_rate = strategy.total_assets() * WAD / total_sy_supply
@@ -575,11 +575,11 @@ mint no fewer than the caller's `min_sy_out`. Withdrawals burn SY before the
 strategy call, verify the underlying actually delivered to the vault, and
 enforce `min_underlying_out`: a failed check reverts the entire transaction
 rather than settling a short delivery. There is still no rate setter anywhere,
-so the `#9 Insolvent` root cause cannot re-enter through a new adapter.
+so the `#9 Insolvent` root cause (§2.1) cannot re-enter through a new adapter.
 
 **Everything above SY is unchanged.** The tokenizer and AMM never learn whether
 a market is Blend- or DeFindex-backed; they call SY. That is precisely why
-the tokenizer's seniority and shortfall machinery (above) is adapter-agnostic
+§3.2–3.3's seniority and shortfall machinery is adapter-agnostic
 by construction, and why a new yield source needs no new settlement logic.
 
 **Bindings are immutable, custody is isolated.** The strategy address, the
@@ -592,12 +592,12 @@ allocation governance, loss accounting, and withdrawal ordering, and is a later
 product (decision 6).
 
 **`strategy-blend` is an extraction, not a rewrite.** It carries v1's proven
-custody path behind the seam: plain supply only, a config-pinned pool and
+custody path behind the seam: plain supply only (§2.5), a config-pinned pool and
 validated reserve index, managed assets as idle underlying plus the bToken
-position at Blend's live `b_rate`, argument-pinned authorization trees
+position at Blend's live `b_rate` (§2.1), argument-pinned authorization trees
 with balance-change verification, and reserve-index recovery constrained to
-another slot for the _same_ underlying. `touch` exists so valuation,
-deposit, and withdrawal each renew the upstream persistent entry. Gate on
+another slot for the _same_ underlying (§2.4). `touch` exists so valuation,
+deposit, and withdrawal each renew the upstream persistent entry (§15). Gate on
 first use: equivalence tests against the live v1 wrapper over identical Blend
 state (rate growth, withdrawal liquidity, reserve reindexing, decimals, and
 rounding boundaries). The same wasm then serves additional reviewed Blend pools
@@ -639,7 +639,7 @@ sequenceDiagram
 user authorizes a single transfer of the input asset to the router; the
 router then acts as `from` for every intermediate leg, pre-authorizing each
 sub-invocation with `authorize_as_current_contract` exactly as
-`flash_split`/`flash_recombine` do. The alternative (the user signing the
+`flash_split`/`flash_recombine` do (§11). The alternative (the user signing the
 full sub-invocation tree) makes wallet prompts unreadable and couples the
 client to router internals. The custody hop is transient (one transaction,
 atomic revert), and the router holds no balances between transactions.
@@ -648,30 +648,30 @@ atomic revert), and the router holds no balances between transactions.
 step, and, per the known findings item, adds `min_sy_out` to `recombine` on
 the new tokenizer wasm, closing the one entrypoint v1 shipped without a bound
 (deliberately, since nothing composed on it then; the router is exactly the
-composer that makes it necessary, `ARCHITECTURE.md` 3).
+composer that makes it necessary, `ARCHITECTURE.md` §3).
 
 **Rollover calendar constraint.** A mainnet rollover is only provable inside
 the grant window if series N matures before the Tranche 3 date. The term
-ladder must schedule the first grant-built series short-dated enough,
+ladder (§13) must schedule the first grant-built series short-dated enough,
 otherwise the acceptance criterion falls back to
 testnet-proven rollover plus mainnet router deployment, as stated in the form.
 
 ### 9. DeFindex adapter: the second yield source
 
-A new strategy contract (`strategy-defindex`) implements the `YieldStrategy`
+A new strategy contract (`strategy-defindex`) implements the §7 `YieldStrategy`
 ABI over **one named, curated, single-strategy DeFindex USDC vault**. The seam
 is the whole point: this section is an adapter, and nothing above SY changes to
 accommodate it.
 
 - `deposit`: transfer the underlying into the vault via its deposit entrypoint
   and receive vault shares; return the measured increase in managed assets
-  (same balance-delta discipline as Blend custody).
+  (same balance-delta discipline as Blend custody, §2.2).
 - `total_assets`: the strategy's vault-share balance valued through the vault's
   own on-chain share accounting, the same derived-not-admin-set rate model as
-  `b_rate`. **Unclaimed or unsold reward tokens are excluded.** Counting
+  `b_rate` (§2.1). **Unclaimed or unsold reward tokens are excluded.** Counting
   them would price SY off assets the vault cannot presently redeem, and would
   move the exchange rate on a claim's _timing_ rather than on accrual, the same
-  class of timing-driven value transfer the maturity freeze exists to kill.
+  class of timing-driven value transfer the maturity freeze exists to kill (§3.4).
 - `withdraw`: burn exactly the vault shares required, pass DeFindex's own
   minimum-out through, verify the underlying actually delivered to the SY
   vault, and respect `min_underlying_out`.
@@ -687,14 +687,14 @@ behavior are documented and tested, and each additional vault is a new
 strategy instance through the same audited seam (exactly the
 one-strategy-per-market rule). The DeFindex integration inherits every
 tokenizer protection automatically: if the vault's share price regresses, PT
-stays senior and the shortfall prices pro-rata; that machinery is
+stays senior and the shortfall prices pro-rata; that machinery (§3.2–3.3) is
 adapter-agnostic by construction.
 
 **Single-asset vaults only in v1.** DeFindex supports multi-asset vaults; the
 adapter deliberately excludes them so SY has one unambiguous unit of account. A
 basket-backed SY would make `exchange_rate` a _valuation_ rather than a
 reading, and PT's "1 PT is a claim on 1 unit of USDC at maturity" invariant
-would inherit that valuation's error bars. Multi-asset support is a
+(§3.1) would inherit that valuation's error bars. Multi-asset support is a
 later product decision, not a parameter.
 
 **On-chain state is the only source of truth.** DeFindex exposes deposit,
@@ -705,12 +705,12 @@ accounting. It may inform monitoring and UI, nothing that moves funds.
 
 **Fail-closed gates apply to deposits, not to claims.** A paused strategy, a
 stale valuation, an unexpected asset count, or withdrawal liquidity below the
-market's configured floor blocks _new deposits_ and raises a keeper alert.
-The asymmetry is deliberate: gating the redemption and
+market's configured floor blocks _new deposits_ and raises a keeper alert
+(§10). The asymmetry is deliberate and follows §3.2: gating the redemption and
 claim paths is exactly what turned sub-stroop rounding dust into a frozen
 market in v1, so shortfalls stay priced pro-rata and it is the entrance that
 closes. The vault's role-holders, fee schedule, strategy allocation, and
-upgrade policy are recorded in the market manifest as a disclosure
+upgrade policy are recorded in the market manifest (§13) as a disclosure
 obligation; pause state and realizable liquidity are read on-chain at runtime
 by the gate above.
 
@@ -726,7 +726,7 @@ before the T2 deliverable is scoped.
 The duties that are standing human obligations today
 (`docs/deploy/PROVENANCE.md`): pre-maturity `observe_rate`, post-maturity
 `freeze_maturity_rate`, and TTL keepalive (`bump_ttl`, `bump_lp_ttl`, and the
-strategy `touch`). All are **already permissionless by design**, so the
+strategy `touch`). All are **already permissionless by design** (§3.4), so the
 keeper is a liveness service, not a trusted party: anyone can run a second one.
 Implementation: a scheduled service driving the SDK against
 `registry.live_markets()`, with per-market schedules derived from maturity
@@ -741,7 +741,7 @@ A new, team-owned contract exposing the SEP-40 oracle interface
 standard metadata) for PT, per registered market.
 
 **Pricing method.** Discount PT off the pool TWAP, not the spot curve. Units
-matter here, and the oracle depends on the unit-normalized AMM v2: its
+matter here, and the oracle depends on the unit-normalized AMM v2 (§7): its
 TWAP'd implied rate is
 asset-denominated, unlike v1's share-denominated one (M6).
 
@@ -760,7 +760,7 @@ escrow valued in _underlying_ (`escrow_shares · rate / WAD`), not raw shares:
 reading it as shares misprices by a factor of the SY rate.
 `tokenizer/src/lib.rs:317-337` is the payout it must mirror.
 
-**Collateral-grade guards: the boolean is not enough.** The oracle
+**Collateral-grade guards: the boolean is not enough (§5.8).** The oracle
 returns no `PriceData` unless _all_ of: (a) not warming up; (b) **freshness**:
 the AMM's `last_observation` is younger than a configured max age; (c)
 **coverage**: a minimum number of distinct observations inside the current
@@ -783,7 +783,7 @@ Blend bToken or DeFindex share rates.
 
 ### 12. Event schema and indexer
 
-v1 emits exactly one event type (`ReserveMigrated`): sufficient for an
+v1 emits exactly one event type (`ReserveMigrated`, §2.4): sufficient for an
 immutable single market, but no basis for analytics. Every factory-built
 contract emits a structured event schema:
 
@@ -822,21 +822,21 @@ slot is a **multisig from initialization**. The v1 contracts have no admin
 transfer entrypoint: admin auth appears at exactly three sites in `sy-wrapper`
 and nowhere else in the system: `initialize_blend`
 (`sy-wrapper/src/lib.rs:110`, one-shot, guarded by `AlreadyInitialized`),
-`set_exchange_rate` (`:145`, inert under Blend custody), and
-`migrate_reserve_index` (`:184`, the one live lever). So v1 remains
+`set_exchange_rate` (`:145`, inert under Blend custody per §2.1), and
+`migrate_reserve_index` (`:184`, the one live lever, §2.4). So v1 remains
 single-key with that one constrained lever until it retires at maturity;
 hardening lands where it can, on everything new. Multisig composition
 follows the conventional 2-of-3 shape: both founders plus one cold key.
 
-**TTL under long maturities.** The 30/120-day bump policy described below covers
+**TTL under long maturities.** The 30/120-day bump policy (§15 below) covers
 markets up to ~120 days between touches; a 6–12-month market adds scheduled
 `ExtendFootprintTTLOp` renewals to the keeper's duty roster, plus the
 strategy-level `touch` rule for upstream position entries
-(`MULTI_STRATEGY.md` TTL).
+(`MULTI_STRATEGY.md` §TTL).
 
 **Term ladder and first-series maturity.** The form's T3
 rollover criterion needs the first grant-built mainnet series to mature before
-the tranche date. Series launch at 14 and 45 days on mainnet
+the tranche date (§8). Series launch at 14 and 45 days on mainnet
 deploy so the 14-day series yields an in-window rollover, then settle into a
 30/90-day steady-state ladder, with the target APYs that seed each anchor
 following from that ladder.
@@ -866,9 +866,9 @@ matrix:
 | SY wrapper → Blend                                      | `submit`                               | wrapper is direct invoker; supply pre-authorizes the nested USDC transfer (`sy-wrapper/src/lib.rs:739-788`)                                     |
 | Admin → SY wrapper                                      | `migrate_reserve_index`                | admin auth + three-way reserve re-derivation                                                                                                    |
 | **New:** Multisig → Factory                             | `create_market`, status moves          | multisig auth                                                                                                                                   |
-| **New:** SY vault v2 → Strategy                         | `deposit`, `withdraw`                  | strategy gates on the vault address fixed at init; vault pre-authorizes the underlying-transfer leg; returns are measured deltas           |
-| **New:** Strategy → Blend pool / DeFindex vault         | supply, withdraw                       | strategy is the direct invoker; argument-pinned sub-invocation trees, balance change verified                                          |
-| **New:** Router → SY/Tokenizer/AMM                      | zap/rollover legs                      | custody-hop + `authorize_as_current_contract` per leg                                                                                      |
+| **New:** SY vault v2 → Strategy                         | `deposit`, `withdraw`                  | strategy gates on the vault address fixed at init; vault pre-authorizes the underlying-transfer leg; returns are measured deltas (§7)           |
+| **New:** Strategy → Blend pool / DeFindex vault         | supply, withdraw                       | strategy is the direct invoker; argument-pinned sub-invocation trees, balance change verified (§7, §9)                                          |
+| **New:** Router → SY/Tokenizer/AMM                      | zap/rollover legs                      | custody-hop + `authorize_as_current_contract` per leg (§8)                                                                                      |
 | **New:** anyone → Oracle, Registry reads, Keeper duties, strategy `touch` | n/a                    | permissionless                                                                                                                                  |
 
 Everything else (transfers, approvals, holder burns, deposits, swaps) is
@@ -889,10 +889,10 @@ reasoning as `amm/src/lib.rs:646-649`.
 
 **Upstream entries are not ours to bump.** A strategy's position inside a Blend
 pool or a DeFindex vault is _that_ protocol's persistent entry, renewable only
-by touching it. `touch` exists for exactly this: it is permissionless, and
+by touching it. `touch` exists for exactly this (§7): it is permissionless, and
 valuation, deposit, and withdrawal each renew the entry as a side effect, so an
 actively traded market keeps itself alive and only an idle one depends on the
-keeper. Deployment scripts read current network TTL settings and reject a
+keeper (§10). Deployment scripts read current network TTL settings and reject a
 market whose maturity plus redemption window cannot be covered by the configured
 renewal policy.
 
@@ -900,20 +900,20 @@ renewal policy.
 
 | Threat                                      | Design answer                                                                                                                                                                                                                                      |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Oracle/price manipulation (YieldBlox-class) | No external oracle in AMM pricing; SY rate derived from positions. The SEP-40 adapter additionally requires warm-up expiry, fresh observations, minimum in-window coverage, and a liquidity floor                                      |
-| Admin rug / key compromise                  | No upgrade, pause, fee, or rate levers exist; the single admin call can only re-point at the same asset; new-market admin is multisig                                                                                                       |
-| Rate deflation via deposit rounding         | Mint on measured AUM delta                                                                                                                                                                                                                  |
-| Flash-route rounding farming                | Ceil-in/floor-out covenant; dust stays pool-side; fail-closed on short recombine                                                                                                                                                              |
-| Escrow shortfall races                      | Priced pro-rata, PT senior with ceil reservation; no first-redeemer advantage; v1 allocates a constrained junior surplus in claim order with no yield lost and PT unaffected, generalized to pro-rata by the factory-built tokenizer's aggregate banked-yield ledger                                             |
-| Curve unit deviation (M6)                   | v1: share-space curve creates an (R−1) gap near maturity; the live pool is short and small, but exact impact requires on-chain rate observations. Factory AMM v2 normalizes units per Pendle with non-par-rate economic tests as a gate |
-| Maturity-timing value transfer              | Last-observed-rate freeze machine; permissionless pokes; unobserved tail deterministically favors the senior side                                                                                                                           |
-| Re-entrancy                                 | Prohibited by Soroban; the design leans on it (rate hand-down discipline)                                                                                                                                                                    |
-| Blend/DeFindex reconfiguration              | Fail-closed index verification on every read; constrained migration; per-market strategy isolation                                                                                                                                      |
-| Strategy swapped under live depositors      | Strategy address, underlying, and upstream addresses immutable after init; a new yield source is a new market, never a rebinding                                                                                                              |
-| Adapter over-valuation (rewards, illiquid legs) | `total_assets` excludes unclaimed and unsold rewards; `max_withdraw` kept separate from `total_assets`; deposits gate on pause, staleness, asset count, and a liquidity floor                                                         |
-| Upstream API treated as accounting          | Every valuation and value-moving path reads Soroban contract state; API responses inform monitoring and UI only                                                                                                                               |
-| State archival                              | TTL policy + keeper + documented restore path                                                                                                                                                                                                |
-| Wasm/float nondeterminism                   | No-float CI guard; integer-only transcendentals                                                                                                                                                                                             |
+| Oracle/price manipulation (YieldBlox-class) | No external oracle in AMM pricing; SY rate derived from positions. The SEP-40 adapter additionally requires warm-up expiry, fresh observations, minimum in-window coverage, and a liquidity floor (§5.8, §11)                                      |
+| Admin rug / key compromise                  | No upgrade, pause, fee, or rate levers exist; the single admin call can only re-point at the same asset (§2.4); new-market admin is multisig                                                                                                       |
+| Rate deflation via deposit rounding         | Mint on measured AUM delta (§2.2)                                                                                                                                                                                                                  |
+| Flash-route rounding farming                | Ceil-in/floor-out covenant; dust stays pool-side; fail-closed on short recombine (§6)                                                                                                                                                              |
+| Escrow shortfall races                      | Priced pro-rata, PT senior with ceil reservation; no first-redeemer advantage (§3.2–3.3); v1 allocates a constrained junior surplus in claim order with no yield lost and PT unaffected, generalized to pro-rata by the factory-built tokenizer's aggregate banked-yield ledger (§7)                                             |
+| Curve unit deviation (M6)                   | v1: share-space curve creates an (R−1) gap near maturity; the live pool is short and small, but exact impact requires on-chain rate observations. Factory AMM v2 normalizes units per Pendle with non-par-rate economic tests as a gate (§5.1, §7) |
+| Maturity-timing value transfer              | Last-observed-rate freeze machine; permissionless pokes; unobserved tail deterministically favors the senior side (§3.4)                                                                                                                           |
+| Re-entrancy                                 | Prohibited by Soroban; the design leans on it (rate hand-down discipline, §4.3)                                                                                                                                                                    |
+| Blend/DeFindex reconfiguration              | Fail-closed index verification on every read; constrained migration; per-market strategy isolation (§2.4, §9)                                                                                                                                      |
+| Strategy swapped under live depositors      | Strategy address, underlying, and upstream addresses immutable after init; a new yield source is a new market, never a rebinding (§7)                                                                                                              |
+| Adapter over-valuation (rewards, illiquid legs) | `total_assets` excludes unclaimed and unsold rewards; `max_withdraw` kept separate from `total_assets`; deposits gate on pause, staleness, asset count, and a liquidity floor (§7, §9)                                                         |
+| Upstream API treated as accounting          | Every valuation and value-moving path reads Soroban contract state; API responses inform monitoring and UI only (§9)                                                                                                                               |
+| State archival                              | TTL policy + keeper + documented restore path (§15)                                                                                                                                                                                                |
+| Wasm/float nondeterminism                   | No-float CI guard; integer-only transcendentals (§5.3)                                                                                                                                                                                             |
 
 ### 17. Testing and verification posture
 
@@ -927,7 +927,7 @@ every deploy. The factory adds an equivalence gate: a factory-deployed Blend
 market must pass the identical integration suite as the hand-deployed v1
 before any mainnet use. The AMM v2 additionally reruns the 10,000-case AMM
 property suite at non-par SY rates and adds direct PT↔SY quote/execution plus
-maturity-convergence assertions; the current rate-1.0 property suite and
+maturity-convergence assertions (§7); the current rate-1.0 property suite and
 non-par flash-route dust tests do not cover M6.
 
 **The strategy seam adds a conformance battery.** One suite runs against _every_
@@ -938,22 +938,22 @@ floors in its own favor, `min_underlying_out` enforcement on withdraw,
 is then gated by the same battery that gated the second. On top of it,
 `strategy-blend` carries a v1/v2 equivalence gate over identical Blend state
 (rate growth, withdrawal liquidity, reserve reindexing, decimals, and rounding
-boundaries), and `strategy-defindex` adds paused-vault, stale-valuation,
+boundaries, §7), and `strategy-defindex` adds paused-vault, stale-valuation,
 and short-liquidity drills asserting that deposits close while redemption stays
-priced pro-rata. Short-maturity testnet drills exercise each new adapter
+priced pro-rata (§9). Short-maturity testnet drills exercise each new adapter
 through observation, freeze, YT settlement, PT redemption, and TTL renewal
 before any mainnet market uses it.
 
 ### 18. Deployment parameters
 
-1. DeFindex vault selection: criteria listed above.
-2. PT oracle pricing method: TWAP-discounting.
-3. Term ladder and first mainnet series maturity: 14/45-day
+1. DeFindex vault selection (§9): criteria listed above.
+2. PT oracle pricing method (§11): TWAP-discounting.
+3. Term ladder and first mainnet series maturity (§13): 14/45-day
    launch pair, then 30/90 steady state; constrains the T3 rollover proof.
-4. Liquidity seeding source and size per market.
-5. Multisig signers and threshold.
-6. Router auth pattern: AMM-style custody hop.
-7. On-chain registry: confirmed as the manifest
+4. Liquidity seeding source and size per market (§13).
+5. Multisig signers and threshold (§13).
+6. Router auth pattern (§8): AMM-style custody hop.
+7. On-chain registry (§7): confirmed as the manifest
    pipeline's on-chain projection; `MULTI_STRATEGY.md` decision 5 said "when a
    concrete requirement exists," and N-market operation is that requirement.
 
@@ -962,4 +962,4 @@ before any mainnet market uses it.
 _Every Part-I claim traces to contract source at commit `67151f8` (file:line
 cited inline) or to `deployments/mainnet.toml` / `docs/deploy/MAINNET_PARAMETERS.md`.
 Part II follows `docs/plans/MULTI_STRATEGY.md` where it decides, and says so
-where it departs. Diagrams are Mermaid and render on GitHub._
+where it departs (§7). Diagrams are Mermaid and render on GitHub._
