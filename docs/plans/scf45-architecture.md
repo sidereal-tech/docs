@@ -676,23 +676,41 @@ is the whole point: this section is an adapter, and nothing above SY changes to
 accommodate it.
 
 **What we are integrating against.** DeFindex is PaltaLabs' tokenized-vault
-layer on Soroban, live on mainnet with roughly $17.6M TVL, and SDF's own
-composability writeup positions it as the abstraction layer wallets and fintechs
-use to reach Blend and other strategies. The codebase
-(`github.com/paltalabs/defindex`) was audited by OtterSec against commit
-`cde2493`, and its architecture is a factory that deploys vaults dynamically,
-which is why "a DeFindex vault" is an instance rather than a single address.
+layer on Soroban, live on mainnet, and SDF's own composability writeup positions
+it as the abstraction layer wallets and fintechs use to reach Blend and other
+strategies. Vaults are deployed through a factory, so "a DeFindex vault" is an
+instance rather than a single protocol address. The contracts now live at
+`github.com/defindex-io/stellar-contracts`, split out of the
+`paltalabs/defindex` monorepo, which was archived on 2026-07-01. OtterSec
+audited the monorepo at commit `cde2493`; confirming what that audit still
+covers after the split is part of adapter diligence, not an assumption we make.
 
-**The adapter targets SEP-56, not a bespoke interface.** Stellar has a
+**We pin the DeFindex ABI; we do not build against SEP-56 yet.** Stellar has a
 [Tokenized Vault Standard](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0056.md)
-defining a standard Soroban trait for vault deposits, withdrawals, and
-asset-to-share conversion, with SEP-41 compliance required on both the
-underlying and the share token. `strategy-defindex` implements against that
-standard surface and is instantiated against one named vault, so the adapter is
-reusable for any SEP-56-conforming vault while the trust decision stays pinned
-to a specific deployment. Our own SY wrapper is a tokenized vault in the same
-sense, and bringing it into SEP-56 conformance is tracked alongside the
-`sy-vault-v2` work in §7.
+that would be the natural target, but as of 2026-08 it is **Draft, v0.1.2**, and
+the deployed DeFindex vault implements none of its surface: no `query_asset`, no
+`convert_to_assets`, no `preview_*`, no `max_withdraw`, no `redeem`. The live
+interface is vector-based
+(`deposit(amounts_desired, amounts_min, from, invest)`,
+`withdraw(df_amount, min_amounts_out, from)`) with valuation through
+`get_asset_amounts_per_shares` and `fetch_total_managed_funds`. So
+`strategy-defindex` pins a specific DeFindex ABI version behind our own
+`YieldStrategy` seam (§7), which is where the impedance mismatch gets absorbed.
+Notably SEP-56 has no `max_withdraw` equivalent in the deployed vault, so
+realizable-liquidity reporting has to be derived rather than read, and that
+derivation is a named risk in §16. If SEP-56 stabilizes and DeFindex adopts it,
+the seam is where we would switch, with no change above SY.
+
+**Yield-source correlation, stated plainly.** DeFindex's documented USDC
+strategies are Blend Autocompound over the Fixed and Etherfuse pools, both of
+which route to Blend. Non-Blend strategy implementations exist in the repo
+(Soroswap, XYcloans, fixed-APR, hodl), but they are not the documented USDC
+path. A DeFindex-backed market is therefore a **second protocol integration and
+a second vault-accounting surface, not an independent underlying yield source**,
+unless the selected vault runs a non-Blend strategy. We would rather state that
+than let a reviewer discover it. The integration still earns its place: it
+proves the strategy seam against a second, structurally different custody
+interface, and DeFindex's vault depositors are a distinct user population.
 
 - `deposit`: transfer the underlying into the vault via its deposit entrypoint
   and receive vault shares; return the measured increase in managed assets
@@ -982,9 +1000,12 @@ before any mainnet market uses it.
 
 ### 18. Deployment parameters
 
-1. DeFindex vault selection (§9): criteria listed above; the adapter targets the
-   SEP-56 vault interface, so the specific vault is a trust and liquidity
-   choice behind a fixed seam, settled with PaltaLabs before T2 opens.
+1. DeFindex vault selection (§9): criteria listed above. The adapter pins a
+   DeFindex ABI version behind the §7 strategy seam rather than SEP-56, which
+   is still Draft v0.1.2 and unimplemented by the deployed vault. The specific
+   vault is a trust and liquidity choice behind that seam, settled with
+   PaltaLabs before T2 opens, including whether we integrate an existing
+   partner vault or a dedicated one.
 2. PT oracle pricing method (§11): TWAP-discounting.
 3. Term ladder and first mainnet series maturity (§13): 14/45-day
    launch pair, then 30/90 steady state; constrains the T3 rollover proof.
