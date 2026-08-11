@@ -5,7 +5,7 @@ market. Written as a checklist: work through the steps in order, and stop at
 the first one that fails.
 
 The architecture this builds on is in
-[`scf45-architecture.md`](./scf45-architecture.md); section numbers below refer
+[`architecture.md`](./architecture.md); section numbers below refer
 to it.
 
 ---
@@ -660,7 +660,7 @@ strengthens two items that currently lack a named counterparty. A new capability
 dilutes a submission that is already the right size.
 
 The failure mode to avoid is the one already corrected once in
-`scf45-architecture.md`: an appealing claim about something not actually
+`architecture.md`: an appealing claim about something not actually
 deployed. **Every RWA sentence in the submission should survive a reviewer
 opening stellar.expert.**
 
