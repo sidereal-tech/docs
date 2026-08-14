@@ -33,60 +33,84 @@ it. Sidereal splits that position into two tokens. PT is the principal and
 redeems at maturity; YT collects the variable yield until then. Buy PT at a
 discount and your rate is fixed for the term. Buy YT and you're long the rate.
 Return equal amounts of both before maturity and you get the original position
-back. (PT redeems for its pro-rata share of the escrow, which is full principal
+back. (PT redeems for its share of what is held in escrow, which is full principal
 unless the underlying lost money.) Wallets can quote a fixed number instead of an
 APY that moves every ledger, treasuries get a known figure on a known date, and
 LPs earn fees from both sides out of one pool.
 
-Five Soroban contracts do this: an SY wrapper holding the yield-bearing position,
-a tokenizer that splits and recombines, the PT and YT tokens, and an AMM. All
-three trade in one pool, YT reaching it through a flash split/recombine inside
-the tokenizer, so we seed one pool instead of three thin books. The curve is
-time-decaying and written in integer fixed-point because Soroban rejects
-floating-point ops. PT, YT and SY are SEP-41 tokens.
+Five Soroban contracts do this: an SY wrapper that holds the yield-bearing
+position, a tokenizer that splits and recombines, the PT and YT tokens, and an
+AMM. All three tokens trade in one pool. YT reaches that pool by being split and
+recombined inside the tokenizer during the trade itself, so we fund one pool
+instead of three thin ones. The pricing curve changes as the term runs down, and
+it is written in whole-number maths because Soroban does not allow decimals in
+contracts. PT, YT and SY are SEP-41 tokens, so any Stellar wallet can hold them.
 
-Today that's one 30-day USDC market maturing 2026-08-09, with a 45-day term
-queued on the same contracts. One maturity is a single rate, take it or leave it.
-Three features change that.
+Today that's one 30-day USDC market maturing 2026-08-09. One maturity is a single
+rate, take it or leave it. Three features change that.
+
+The same design points at something bigger. Stellar holds over $3B in tokenized
+real-world assets, roughly double a quarter earlier, from Franklin Templeton,
+Ondo, Etherfuse and Figure, with DTCC connecting in H1 2027. None of it has a
+fixed-rate market: if you hold tokenized treasuries you take the floating return
+or you sell, and that is all. This grant builds the part that lets a new yield
+source plug in without changing anything already running on mainnet, so USDC is
+the first asset we support rather than the only one we can.
 
 **1. Yield curve on Blend USDC**
 
-AMM v2 + market factory + per-term parameters so multiple Blend-backed maturities
-trade at once. v2 also fixes the v1 pricing bug (curve used SY share amounts in a
-slot meant for underlying units).
+A corrected AMM, plus a factory that can open new markets and set each one's
+parameters, so several Blend maturities trade at the same time. The new AMM also
+fixes a pricing bug we found in the live one: it fed share amounts into a slot
+that expected dollar amounts.
 
-Stellar: SY wrapper verifies each deposit is a Blend v2 supply position and reads
-the exchange rate from its own bToken via cross-contract call; no admin rate
-setter. New terms schedule TTL renewal so long maturities survive archival.
+Stellar: the SY wrapper checks that every deposit really is a Blend v2 supply
+position, and reads the rate directly from its own Blend receipt token. No admin
+can set that rate. New terms renew their own storage on a schedule, so a long
+maturity does not expire out of the ledger.
 
-Impact: concurrent terms produce a spread that can be priced and traded. Every
-later feature depends on the factory.
+Impact: two terms running at once produce a spread, and a spread is something you
+can price and trade. Every later feature is deployed by this factory.
 
 **2. One-transaction rate lock + rollover**
 
-Router composes deposit -> split -> sell-YT in a single transaction. Rollover
-moves matured capital into the next term.
+A router that does deposit, split and sell-YT in one transaction instead of
+three. Rollover moves money out of a matured market and into the next term.
 
-Stellar: router calls the SY wrapper, tokenizer flash split/recombine, and AMM
-inside one Soroban transaction, with slippage bounds on every leg and
-authorization trees covering the nested calls.
+Stellar: the router calls the SY wrapper, the tokenizer and the AMM inside a
+single Soroban transaction. Every step has a price limit that reverts the whole
+transaction if it is breached, and the permissions for each nested call are
+spelled out in advance.
 
-Impact: removes the three-transaction drop-off point for non-crypto-native users
-and keeps capital from sitting idle between terms.
+Impact: locking a rate is three transactions today, and most people drop out
+before the third. It also stops money sitting idle between terms.
 
-**3. DeFindex market + PT price feed**
+**3. A second yield source, and a price feed for PT**
 
-New SY adapter for a named DeFindex USDC vault (share-price read, fees,
-withdrawal). SEP-40-compatible PT oracle that publishes fair PT price and implied
-rate.
+A new adapter for a named DeFindex USDC vault, handling its share price, its fees
+and its withdrawals. It is written against a shared interface, so the yield source
+after it is a plug-in rather than a rewrite. Plus a SEP-40 price feed that
+publishes a fair price for PT and the rate that implies.
 
-Stellar: adapter reads vault share price by cross-contract call under the same
-no-admin model as the Blend adapter. Oracle conforms to SEP-40 so any consumer
-can read it.
+Stellar: the adapter reads the vault's share price directly from the vault
+contract, with no admin able to set it, exactly as the Blend adapter works. The
+price feed follows SEP-40, so any Stellar contract can read it without asking us.
 
-Impact: tests the strategy abstraction against a custody interface that is not
-Blend. The oracle lets external protocols use PT as collateral, so demand is no
-longer limited to Sidereal users.
+Impact: it proves the design works against a second place to hold money, one that
+is built nothing like Blend. And the price feed lets other protocols accept PT as
+collateral, so demand for PT is no longer limited to people who use Sidereal.
+
+That same design is what lets a real-world asset in, and we are specific about
+what it takes. Tokenized treasuries pay you by going up in price, not by handing
+you more tokens, so lending them out does not work: people want to borrow dollars
+against them, not borrow the bond itself, so the rate a lender earns is near zero.
+What works is a vault that holds the asset and reports what it is worth in
+dollars, which is exactly the number this adapter already reads. Etherfuse's CETES
+and USTRY are the cleanest candidates on Stellar today: anyone can hold them, the
+issuer cannot seize them, they have had price feeds since March 2025, and they
+trade with real depth. We have opened discussions with Etherfuse about a
+CETES-backed vault. We do not have that vault yet, and we are not pretending
+otherwise.
 
 Final milestone stays the same: factory and router live, >=2 concurrent Blend
 maturities trading, DeFindex market open, SEP-40 adapter readable by a separate
@@ -132,17 +156,17 @@ Total network fees across all six were below **0.15 XLM**.
   base unit** rounding difference correctly flooring toward the vault as designed.
 - **`recombine`** returned **191,804 SY** for **191,812 PT** and **191,812 YT**.
 
-Checked against on-chain state in the same session, the application's displayed
-implied APY of **571 basis points** matched the value read directly from the
-contracts, having moved from **770 bps** as the expected consequence of
-Sidereal's own YT sale shifting the pool's PT-to-SY proportion.
+In the same session we checked the app against on-chain state. Its displayed
+implied APY of **571 basis points** matched the value read straight from the
+contracts. It had moved from **770 bps**, which is exactly what should happen
+after our own YT sale shifted the balance of PT to SY in the pool.
 
 ### Yield Accrued On-Chain
 
-Reading the SY wrapper on **August 7, 2026**, one SY is worth **1.005636 USDC**,
-meaning the wrapper has accrued **0.564%** of genuine Blend interest against its
-own bToken position since deployment. No admin key can set that rate. It derives
-entirely from the wrapper's own supply position in the Blend v2 pool.
+Reading the SY wrapper on **August 7, 2026**, one SY is worth **1.005636 USDC**.
+That is **0.564%** of real Blend interest earned since deployment. No admin key
+can set that rate. It comes entirely from the wrapper's own position in the Blend
+v2 pool.
 
 ### The Demand Already On Stellar
 
@@ -156,20 +180,28 @@ to fix it, hedge it, or trade the expectation of where it goes. We are not askin
 a reviewer to believe a market will appear. We are asking to build the term
 structure over one that already exists and is deep.
 
+There is a bigger pool next door with the same problem. Stellar held over $3B in
+tokenized real-world assets in Q2 2026, roughly double the previous quarter:
+Franklin Templeton's BENJI at about $472M, Ondo's USDY at about $462M, and
+Etherfuse's CETES and USTRY, with Anchorage custodying CETES for institutions
+since June 2026. Every one of those holders is in the same position as the Blend
+depositor: a return that moves, with no way to fix it. Feature 3 is what lets that
+capital reach the same markets.
+
 ### Testnet Validation
 
 On **July 4, 2026**, before mainnet launch, eight autonomous agents ran four
-epochs against the live testnet deployment and onboarded **13 newly created
-wallets**, each transacting with its own private keys, without the deployer
-identity or mocked authentication. The run produced approximately **80 confirmed
-transactions** with **zero unexpected on-chain failures**.
+rounds against the live testnet deployment. They onboarded **13 newly created
+wallets**, each signing with its own private keys. No deployer identity, no faked
+logins. The run produced roughly **80 confirmed transactions** with **zero
+unexpected on-chain failures**.
 
-This was synthetic quality assurance rather than organic user traction, and is
-reported as such. It covered a **2,500 USDC** single-transaction deposit,
-deliberately awkward values such as 123456789 base units, six expected-failure
-guardrail tests, a bilateral OTC PT sale at **0.98 per unit of face value**
-implying **8.37% simple APR**, and eight rapid split-and-recombine cycles that
-measured rounding drift at one base unit per round trip without compounding.
+This was testing, not real user traction, and we report it as such. It covered a
+**2,500 USDC** deposit in one transaction, and deliberately awkward amounts like
+123456789 base units. Six tests checked that the guardrails reject what they
+should. One wallet sold PT to another at **0.98 per unit of face value**, an
+**8.37% simple APR**. Eight rapid split-and-recombine cycles measured rounding
+drift at one base unit per round trip, with no compounding.
 Multiple wallets completed full round trips and ended flat or slightly positive
 after real accrued yield.
 
@@ -209,39 +241,41 @@ four months of starting on Stellar.
 
 **The engine for a Blend yield curve, and one-click fixed rate**
 
-It is the heaviest contract work in the grant, and is first because the factory
-gates everything after it: the DeFindex market (T2 Deliverable 1), the
-concurrent-maturity curve (T2 Deliverable 2), and the PT oracle (T3) are all
-deployed through it. The live v1 AMM that carries the unit mismatch is immutable,
-and its 30-day term matures 2026-08-09, before this work begins. It runs out with
-the deviation documented publicly, nothing here migrates it.
+This is the heaviest contract work in the grant, and it comes first because
+everything else is deployed by the factory built here. That includes the
+DeFindex market, the second maturity, and the PT price feed.
+
+The live AMM carrying the pricing bug cannot be changed. Its 30-day term matures
+2026-08-09, before this work starts. It runs out with the bug documented
+publicly. Nothing here migrates it.
 
 ### Deliverable 1: The corrected multi-market engine behind the Blend yield curve (AMM v2 + registry + factory)
 
-Description: Turn our single hardcoded Blend market into an enumerable set of
-markets, while correcting the v1 curve's PT-asset/SY-share unit mismatch before
-longer terms launch. The AMM v2 values SY reserves in underlying-asset units for
-curve math and converts outputs back to shares. Registry contract lists live
-markets so the SDK and app read N markets instead of one address set, factory
-deploys a full PT/YT/SY/AMM series against a configured adapter with per-term
-anchor parameterization.
+Description: Turn our single hardcoded Blend market into a list of markets, and
+fix the pricing bug before any longer term launches.
+
+Three pieces. The new AMM converts share amounts into dollar amounts before it
+prices anything, and converts back afterwards. A registry contract lists the
+markets that are live, so the SDK and the app read a list instead of one
+hardcoded address. The factory deploys a whole market at once, PT, YT, SY and AMM
+together, against whichever yield source it is pointed at, each with its own
+starting rate.
 
 Completion Parameters:
 
 - Registry and factory deployed to Stellar testnet, with contract addresses and
   wasm hashes published in the public repo.
-- One full PT/YT/SY/AMM series deployed through the factory against a configured
-  adapter, proving the factory is generically parameterized rather than hardcoded
-  to the existing market, and enumerable from the SDK.
-- The app resolves its market from the registry instead of a hardcoded address
-  set, verifiable at the public testnet URL.
-- PT/SY quotes and executions price correctly, and PT converges to par at
-  maturity, at SY exchange rates 1.0, 1.01, 1.05 and 1.1.
-- Registry schema, factory interface, and the per-term anchor parameterization
-  documented in the docs.
+- One complete market deployed through the factory, proving it can build a market
+  it was not hardcoded for, and that the SDK can list it.
+- The app finds its market through the registry instead of a hardcoded address,
+  verifiable at the public testnet URL.
+- Prices and trades come out right, and PT is worth exactly its face value at
+  maturity, tested at four different SY exchange rates: 1.0, 1.01, 1.05 and 1.1.
+- The registry layout, the factory interface, and how each term's starting rate is
+  set are all documented.
 
-Scope boundary: the multi-maturity curve, meaning two concurrent Blend markets
-trading against each other, is proven in Tranche 2 Deliverable 2, not here.
+What this does not cover: two Blend markets trading against each other. That is
+Tranche 2 Deliverable 2.
 
 Budget: $15,950 (contracts 110h x $85 = $9,350; SDK/frontend 70h x $80 = $5,600;
 QA 20h x $50 = $1,000)
@@ -249,41 +283,43 @@ QA 20h x $50 = $1,000)
 ### Deliverable 2: One-click fixed rate and rollover (router composing the Blend market)
 
 Description: "lock X% fixed on your USDC" in one transaction instead of three,
-plus a guided rollover so capital never sits idle between cycles. Single-
-transaction USDC to PT (deposit, split, sell YT through the pool) and USDC to YT,
-plus a guided rollover flow from a matured market into its successor. Includes
-adding `min_sy_out` to recombine.
+plus a guided rollover so money never sits idle between terms. USDC to PT in a
+single transaction (deposit, split, then sell the YT into the pool), USDC to YT
+the same way, and a guided flow that moves a position out of a matured market
+into the next one. Also adds a minimum-output limit to recombine, which is the
+one entrypoint we shipped without one.
 
 Completion Parameters:
 
-- A user completes USDC to PT and USDC to YT in a single signed transaction at the
-  public testnet URL.
-- Rollover moves a position from a matured market into its registered successor
+- A user gets from USDC to PT, and from USDC to YT, by signing once, at the public
+  testnet URL.
+- Rollover moves a position out of a matured market and into its listed successor,
   end to end through the app.
-- Every leg carries an enforced slippage bound. Integration tests demonstrate the
-  transaction reverts when a bound is breached.
-- Integration tests reconcile post-trade balances against the PT, YT and SY token
-  contracts, and run in CI.
+- Every step has a price limit. Tests show the whole transaction reverts when a
+  limit is breached.
+- Tests check balances against the PT, YT and SY contracts after each trade, and
+  run automatically on every change.
 
 Budget: $16,050 (contracts 130h x $85 = $11,050; frontend 50h x $80 = $4,000; QA
 20h x $50 = $1,000)
 
-### Deliverable 3: Event schema and indexer for the new contracts
+### Deliverable 3: What the contracts announce, and the service that collects it
 
-Description: The on-chain event stream an analytics/indexer layer needs, which v1
-does not emit (v1 publishes only a reserve-migration event). Define and emit
-structured swap, split/recombine, and liquidity events on the factory-built
-contracts, and stand up the indexer that consumes them into a queryable store.
+Description: Contracts have to announce what they did before anything can chart
+it, and the live ones announce almost nothing (one event, for a reserve
+migration). This defines what the new contracts announce on every swap, split,
+recombine and liquidity change, and builds the service that collects those
+announcements into a database you can query.
 
 Completion Parameters:
 
-- The factory-built contracts emit the documented event schema on testnet.
-- The indexer ingests those events and serves a query API returning swap,
-  split/recombine and liquidity history for a registered market.
-- Event field definitions document how the initiating address is recorded, so
-  router-composed calls attribute to the user rather than the router contract.
+- The factory-built contracts emit the documented events on testnet.
+- The service collects them and answers queries for a market's swap, split,
+  recombine and liquidity history.
+- The event fields record who started the action, so a trade made through the
+  router is credited to the user rather than to the router.
 
-Budget: $5,400 (contracts 40h x $85 = $3,400 for the event schema/emission;
+Budget: $5,400 (contracts 40h x $85 = $3,400 for defining and emitting events;
 backend 25h x $80 = $2,000 for the indexer and Reflector cross-check)
 
 **Tranche #1 total: $37,400**
@@ -294,30 +330,46 @@ backend 25h x $80 = $2,000 for the indexer and Reflector cross-check)
 
 **The yield curve and a second integration, live on testnet**
 
-### Deliverable 1: A fixed-rate market on a named DeFindex vault
+### Deliverable 1: A second yield source, aimed at tokenized treasuries
 
-Description: One named single-strategy DeFindex USDC vault becomes a tradeable
-fixed-income market, and a new venue for that vault's depositors to lock or trade
-their forward yield. To be precise about what this is and isn't: DeFindex's
-documented USDC strategies autocompound into Blend pools, so unless the selected
-vault runs a non-Blend strategy this is a second protocol integration and a
-second vault-accounting surface rather than an independent underlying yield
-source. It earns its place by proving the strategy seam against a structurally
-different custody interface and by reaching a distinct depositor population. The
-SY wrapper adapter targets a specific named DeFindex vault, deposits custody as
-vault shares via cross-contract calls, the exchange rate derives from the vault's
-share price, and the vault's fee handling, rounding, and withdrawal semantics.
-Same no-admin-rate-setter trust model as the Blend adapter, and the market is
-instantiated through the factory.
+Description: Today Sidereal only knows how to read Blend. This makes it able to
+read anything.
+
+We split the part that holds the money into two pieces: a vault that does the
+accounting, and one small plug-in per market that knows how to talk to a single
+yield source. Blend becomes one plug-in. Then we prove the design by building a
+second plug-in for something that is not Blend and running a live market on it.
+
+What we are aiming that second plug-in at is a vault holding tokenized government
+bonds. Stellar has over $3B of tokenized real-world assets and not one of them
+has a fixed-rate market: you take the floating return or you sell. Etherfuse's
+CETES and USTRY are the cleanest targets we found. Anyone can hold them, the
+issuer cannot claw them back, they have had price feeds since March 2025, and
+they trade with real depth.
+
+These bonds need one thing Blend does not. They pay you by going up in price, not
+by handing you more tokens, and Sidereal only ever counts tokens. So the bonds
+have to sit inside a vault that reports what they are worth, and Sidereal reads
+that number. Building that vault is not something we can do alone and we are not
+claiming otherwise. Selecting it, and agreeing terms with whoever runs it, is the
+first task of this tranche rather than an assumption behind it. We have opened
+discussions with Etherfuse about a CETES-backed vault.
+
+So the vault gets named before this tranche starts. First choice is one holding a
+tokenized real-world asset. If none is ready in time we use a curated DeFindex
+USDC vault instead, and the second plug-in is proven exactly the same way. Being
+precise about that fallback: DeFindex's USDC strategies feed back into Blend, so
+that path proves the design against a different kind of custody rather than
+against a genuinely different source of yield. Either way the market is built by
+the factory, and nobody can set its rate by hand.
 
 Completion Parameters:
 
-- The named-vault-backed market is live on Stellar testnet, deployed through the
-  factory.
+- The market is live on Stellar testnet, built by the factory.
 - The full lifecycle (deposit, split, trade, claim, recombine, redeem) passes the
   same integration suite as the Blend market.
-- The market is enumerable from the registry alongside the Blend markets and is
-  tradeable.
+- The market shows up in the registry next to the Blend markets and can be traded.
+
 
 Budget: $14,450 (contracts 110h x $85 = $9,350; integration tests and UI 50h x
 $80 = $4,000; QA 22h x $50 = $1,100)
@@ -333,8 +385,8 @@ implied APY).
 
 Completion Parameters:
 
-- Two Blend USDC maturities are live simultaneously on testnet, both enumerable
-  from the registry.
+- Two Blend USDC maturities are live at the same time on testnet, both listed in
+  the registry.
 - Both are tradeable in the app, and the maturity selector shows a distinct
   implied APY per term.
 - The spread between the two terms is readable from the SDK and from the indexer
@@ -344,68 +396,65 @@ Budget: $10,700 (contracts 60h x $85 = $5,100; frontend 70h x $80 = $5,600)
 
 ### Deliverable 3: Autonomous market operations
 
-Description: Markets that run without a human at the maturity boundary, which is
-the prerequisite for operating many markets at once instead of one. This automates
-the duties that are manual today: pre-maturity `observe_rate`, post-maturity
-`freeze_maturity_rate`, and LP TTL keepalive, across all registered markets.
-`observe_rate` is already permissionless, so this is a public keeper plus
-alerting, not a trust change.
+Description: Markets that look after themselves when a term ends, which is what
+you need before you can run many at once instead of one. Three jobs are done by
+hand today: recording the rate before maturity, locking it in afterwards, and
+keeping storage alive so nothing expires. This automates all three across every
+registered market. Anyone can already call these functions, so this is a public
+service with alerting rather than a change to who is trusted.
 
 Completion Parameters:
 
-- The keeper runs unattended against testnet markets through a full maturity
-  boundary.
-- `observe_rate`, `freeze_maturity_rate` and TTL keepalive fire on schedule across
-  every registered market without manual intervention.
-- Missed-duty alerting delivers to Discord, demonstrated against a deliberately
-  stalled duty.
+- The service runs unattended through a full maturity on testnet.
+- Rate recording, rate locking and storage renewal all fire on schedule across
+  every registered market, with nobody stepping in.
+- A missed job raises an alert in Discord, shown by deliberately stalling one.
 
 Budget: $5,300 (contracts 40h x $80 = $3,200; infra $2,100)
 
 ### Deliverable 4: The fixed-vs-floating decision screen
 
-Description: The chart a user actually decides on, implied fixed rate against
-realized floating APY over time. The fixed-versus-floating call is exactly this
-comparison, and today there is no screen for it. A stats page built on the T1 D3
-event stream plus the observation and TWAP state the contracts record: underlying
-APY vs implied APY over time, TVL, pool composition, days to maturity, per-wallet
-positions. History accrues from the point the new contracts are deployed and start
-emitting events, since v1 did not emit these events and there is no
-pre-deployment history to backfill. Also fixes the known display issue where
-implied APY renders as confident during TWAP warm-up.
+Description: The one chart people actually decide on: the fixed rate you can lock
+today, drawn against the floating rate you would have earned instead. That
+comparison is the whole decision, and there is no screen for it today. Built on
+the event feed from Tranche 1 Deliverable 3 plus the rate history the contracts
+already keep: floating rate against fixed rate over time, total value locked, what
+is in the pool, days left to maturity, and each wallet's own position. History
+starts the day the new contracts go live, because the current ones do not announce
+enough to reconstruct anything earlier. This also fixes a known display bug where
+a rate looks settled while the average behind it is still filling up.
 
 Completion Parameters:
 
-- The analytics page is live against testnet markets at the public URL, populated
-  from the T1 D3 indexer from deployment forward.
-- Implied APY and realized underlying APY are plotted on the same time axis for
-  each registered market.
-- TWAP warm-up states render as warming rather than as a confident rate,
-  demonstrated on a freshly deployed market.
-- Per-wallet position and TVL figures reconcile against on-chain contract
-  balances.
+- The page is live against testnet markets at the public URL, filled from the
+  Tranche 1 Deliverable 3 feed from launch onward.
+- Fixed rate and floating rate are drawn on the same timeline for every market.
+- A rate that is still settling is shown as settling, not as a firm number,
+  demonstrated on a freshly launched market.
+- Wallet positions and total value locked match what the contracts actually hold.
 
 Budget: $5,250 (frontend 60h x $80 = $4,800; infra $450)
 
 ### Deliverable 5: On-chain monitoring plan and corresponding threat model
 
-Description: A STRIDE threat model covering the five contract types (SY wrapper,
-tokenizer, PT, YT, AMM) and both adapter surfaces (Blend and DeFindex), plus an
-on-chain monitoring plan built on SDF's builder template. Trigger thresholds are
-set against baselines observed on testnet during this tranche rather than
-estimated. Existing material feeds this directly.
+Description: A written list of how each contract could be attacked and what we do
+about it, using the STRIDE method, covering all five contracts (SY wrapper,
+tokenizer, PT, YT, AMM) and both ways of holding money (Blend and DeFindex).
+Alongside it, a monitoring plan on SDF's template. The levels that trigger an
+alert come from what we actually measure on testnet during this tranche, not from
+guesses. We already have material that feeds straight into this.
 
 Completion Parameters:
 
-- STRIDE threat model completed for the SY wrapper, tokenizer, PT, YT and AMM
-  contracts and for both the Blend and DeFindex adapters, using SDF's template.
-- On-chain monitoring plan completed, and every registered contract address
-  inventoried in the system scope.
-- Each monitoring rule carries a monitor ID traceable to a specific threat in the
-  register, and every alert shipped in Deliverable 3 maps to one.
-- Trigger thresholds are derived from observed testnet baselines.
+- The threat model is written for all five contracts and both adapters, using
+  SDF's template.
+- The monitoring plan is written, and every contract address we run is listed in
+  it.
+- Every monitoring rule points back to a specific threat on the list, and every
+  alert built in Deliverable 3 matches one of those rules.
+- Alert levels are set from measured testnet behaviour.
 
-Budget: $3,000 (contracts 20h x $85 = $1,700; QA $500)
+Budget: $3,000 (contracts 20h x $85 = $1,700; QA $1300)
 
 **Tranche #2 total: $38,700**
 
@@ -417,68 +466,72 @@ Budget: $3,000 (contracts 20h x $85 = $1,700; QA $500)
 
 ### Deliverable 1: Mainnet launch of the full multi-market venue
 
-Description: Everything above, live on mainnet. Deploy the factory, registry,
-router, keeper targets, at least two concurrent Blend markets and the
-DeFindex-backed market to mainnet from a clean tagged commit, verify all wasm
-hashes against on-chain code, and publish the manifest as done for v1 in
-`deployments/mainnet.toml`. The first mainnet series launches at 14 and 45 days
-specifically so the 14-day series matures inside the tranche window and makes a
-real mainnet rollover provable.
+Description: Everything above, live on mainnet. We deploy the factory, the
+registry, the router, the keeper, at least two Blend markets and the
+DeFindex-backed market, all from one clean tagged commit. Every wasm hash is
+checked against the code actually on chain. The manifest is published in
+`deployments/mainnet.toml`, exactly as we did for v1.
+
+The first two series run for 14 and 45 days. That is deliberate: the 14-day
+series matures inside this tranche, which is what lets us prove a real rollover
+on mainnet rather than describe one.
 
 Completion Parameters:
 
-- The deployment manifest records every mainnet contract address with its wasm
-  hash verified equal to the on-chain code.
-- At least two concurrent Blend markets and the DeFindex-backed market are live
-  and tradeable on mainnet, enumerable from the registry, each seeded with launch
-  liquidity.
-- A rollover executes on mainnet through the router from the matured 14-day series
-  into its successor.
+- The manifest records every mainnet address, with its wasm hash matching the
+  code on chain.
+- Two Blend markets and the DeFindex-backed market are live and tradeable, listed
+  in the registry, each with launch liquidity.
+- A rollover runs on mainnet through the router, out of the matured 14-day series
+  and into the next one.
 
 Budget: $10,650 (contracts 70h x $85 = $5,950; ops/frontend 45h x $80 = $3,600;
 infra $1,100)
 
 ### Deliverable 2: SEP-40 PT price oracle adapter and integrator kit for PT-as-collateral
 
-Description: A SEP-40-compatible oracle adapter that exposes a fair PT price and
-implied rate, so a Stellar lending market can price PT as collateral without
-reading our pool directly. What we deliver and control: the SEP-40 adapter on
-mainnet, consumable by a separate consumer contract, and integrator documentation
-for lending teams. What we pursue but cannot unilaterally guarantee, and therefore
-do not list as acceptance criteria: a Reflector listing of the feed, and any
-lending pool actually adding PT as a reserve.
+Description: A price feed built to the SEP-40 standard. It publishes a fair price
+for PT and the rate that implies. A Stellar lending market can then accept PT as
+collateral without reading our pool itself.
+
+We deliver and control three things: the feed live on mainnet, a separate
+contract that reads it, and documentation for lending teams. Two things we will
+push for but cannot promise alone, so we do not make them conditions of
+completion: Reflector listing the feed, and a lending pool actually accepting PT.
 
 Completion Parameters:
 
-- The SEP-40 PT oracle adapter is live on mainnet and is read successfully by a
-  separate consumer test contract we deploy.
-- The read surface, fair PT price and implied rate, is covered by tests at and
-  after the maturity boundary, running in CI.
-- The adapter returns an asset-denominated implied rate from the corrected v2
-  curve, not v1's share-denominated one, verified against an independent
-  calculation.
-- Integrator documentation for lending teams covers the oracle interface,
-  staleness semantics, and a worked integration example.
+- The feed is live on mainnet, and a separate test contract we deploy reads it
+  successfully.
+- The fair PT price and the implied rate are covered by tests, before and after
+  maturity, run automatically on every change.
+- The rate is published in dollar terms from the corrected AMM, not in share
+  terms as the live one would give. We check it against a separate calculation.
+- The documentation covers the interface, what happens when a price goes stale,
+  and a worked example.
 
 Budget: $8,650 (contracts 50h x $85 = $4,250; docs and SDK 55h x $80 = $4,400)
 
 ### Deliverable 3: Admin hardening for new markets, and protocol fixes from the findings ledger
 
-Description: Deploy the grant's new markets with a multisig admin from
-initialization. The v1 contracts have no `set_admin` or transfer entrypoint, so v1
-itself cannot be migrated to multisig without redeployment. Also implements the
-two documented findings: (a) the YT fairness gap where junior YT claimants receive
-a shortfall surplus first-come rather than pro-rata, which requires an aggregate
-banked-yield ledger, and (b) the stale-quote `remove_liquidity` UX fix.
+Description: Launch the grant's new markets with a multi-signature admin from day
+one, so no single key controls anything. This applies to new markets only. The
+live contracts have no way to change or hand over their admin, so moving them
+would mean redeploying them.
+
+It also fixes two issues we have already published. First, when there is a
+shortfall, YT holders are paid in the order they arrive rather than everyone
+taking an equal cut. Fixing that needs a running total of what is owed. Second, a
+liquidity-removal screen can act on a stale quote.
 
 Completion Parameters:
 
-- New mainnet markets are deployed with a multisig admin from initialization, with
-  the configuration readable on chain.
-- The YT pro-rata shortfall distribution is implemented and covered by a test that
-  fails against the current first-come behavior.
-- The stale-quote `remove_liquidity` issue is fixed and covered by a regression
-  test.
+- New mainnet markets launch with a multi-signature admin from the start, and the
+  setup can be read on chain.
+- Shortfalls are shared equally among YT holders, covered by a test that fails
+  against today's first-come behaviour.
+- The stale-quote issue on removing liquidity is fixed, with a test to stop it
+  coming back.
 - The public findings ledger marks both items closed, with links to the fixing
   commits.
 
@@ -486,24 +539,23 @@ Budget: $8,900 (contracts 90h x $85 = $7,650; QA 25h x $50 = $1,250)
 
 ### Deliverable 4: SDK v1, monitoring stack, user onboarding docs, and professional user testing support
 
-Description: A versioned TypeScript SDK covering registry enumeration, router
-flows, and oracle reads; production monitoring and alerting for the keeper and the
-markets; user-facing onboarding documentation for a first fixed-rate position; and
-fixes and support turnaround during the SCF professional user testing that
-accompanies this tranche.
+Description: Four things. A versioned TypeScript SDK that lists markets, runs the
+router flows and reads the price feed. Live monitoring and alerting for the
+markets and the keeper. A guide that walks a new user to their first fixed-rate
+position. And fast turnaround on fixes during the SCF professional user testing
+that runs alongside this tranche.
 
 Completion Parameters:
 
-- SDK v1 is published to npm with documentation and runnable examples, and a third
-  party can enumerate markets and execute a router flow from the published package
-  alone.
-- Monitoring dashboards are live and alerting on keeper liveness, indexer lag,
-  oracle staleness and failed transactions.
-- User onboarding documentation walks a new user from wallet connection to a first
-  fixed-rate position, published at the public docs URL.
-- All critical- and high-severity findings from professional user testing are
-  resolved before tranche sign-off; medium and low are triaged and publicly
-  ticketed with a stated timeline.
+- SDK v1 is published to npm with documentation and working examples. Someone
+  outside the team can list markets and run a router flow using nothing but the
+  published package.
+- Dashboards are live and alerting when the keeper stops, the data service falls
+  behind, the price feed goes stale, or transactions fail.
+- The onboarding guide takes a new user from connecting a wallet to holding their
+  first fixed-rate position, published at the public docs URL.
+- Every critical and high-severity finding from user testing is resolved before
+  sign-off. Medium and low are triaged and publicly ticketed with a timeline.
 
 Budget: $7,975 (SDK and frontend 80h x $80 = $6,400; infra $1,575)
 
@@ -523,8 +575,9 @@ Budget: $7,975 (SDK and frontend 80h x $80 = $6,400; infra $1,575)
   Starknet, onboarding 1,000+ users on Starknet mainnet and 300+ contributors to
   the product repository.
 - Grant winner from the Solana Foundation and Starknet Foundation in 2024.
-- https://www.linkedin.com/in/poulavb
-- https://github.com/PoulavBhowmick03
+- LinkedIn: https://www.linkedin.com/in/poulavb
+- GitHub: https://github.com/PoulavBhowmick03
+- Discord: kimmich03
 
 **Rahul Guha - Cofounder, Smart Contracts**
 
@@ -536,5 +589,6 @@ Budget: $7,975 (SDK and frontend 80h x $80 = $6,400; infra $1,575)
   repository, and Blockrooms on Solana, the first fully on-chain FPS game on
   Solana.
 - Grant recipient from the Starknet Foundation.
-- https://www.linkedin.com/in/0xrguha
-- https://github.com/guha-rahul
+- LinkedIn: https://www.linkedin.com/in/0xrguha
+- GitHub: https://github.com/guha-rahul
+- Discord: ken_kaneki420
