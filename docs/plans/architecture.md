@@ -428,14 +428,14 @@ sequenceDiagram
 
     B->>A: swap_sy_for_yt(sy_in, min_yt_out)
     A->>S: exchange_rate() (same source tokenizer uses)
-    A->>A: binary-search yt_out; curve books PT-in trade
+    A->>A: binary-search yt_out#59; curve books PT-in trade
     A->>S: pull buyer's sy_in
     Note over A,T: authorize_as_current_contract:<br/>tokenizer.split(amm, shares) + sy.transfer(amm→tokenizer)
     A->>T: split(amm, ceil(yt_out·WAD/rate))
     T->>S: pull shares into escrow
     T-->>A: mint PT + YT to pool
     A->>Y: transfer yt_out to buyer
-    Note over A: PT stays in pool (the curve bought it);<br/>over-minted dust pair stays pool-side
+    Note over A: PT stays in pool (the curve bought it)#59;<br/>over-minted dust pair stays pool-side
 ```
 
 **Sell YT (`swap_yt_for_sy`, `contracts/amm/src/lib.rs:450-490`):** symmetric: the pool
@@ -643,7 +643,7 @@ sequenceDiagram
     participant S2 as Market N+1 (live)
 
     U->>R: rollover(n, n_plus_1, pt_amount, min_pt_out)
-    Note over U,R: user authorizes one USDC/PT movement to router;<br/>router acts as holder for the intermediate legs
+    Note over U,R: user authorizes one USDC/PT movement to router#59;<br/>router acts as holder for the intermediate legs
     R->>S1: redeem_at_maturity → SY_N → redeem → USDC
     R->>S2: deposit USDC → SY_N+1 → swap_sy_for_pt
     R->>U: PT_N+1 (>= min_pt_out or revert)
